@@ -49,7 +49,7 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-4 are complete.**
+Razoriel is built in phases. **Phases 1-5 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ Razoriel is built in phases. **Phases 1-4 are complete.**
 | 2 | Database models, migrations, synthetic seed data | Done |
 | 3 | Product discovery (structured search API) | Done |
 | 4 | Buyer Agent (intent extraction) | Done |
-| 5 | Merchant Agent | Planned |
+| 5 | Merchant Agent (quoting within merchant limits) | Done |
 | 6 | Negotiation engine | Planned |
 | 7-8 | Risk engine, policy engine | Planned |
 | 9-11 | Orchestrator, payment service, Razorpay test integration | Planned |
@@ -145,6 +145,24 @@ Parsing is deterministic today and the response says so (`parser: "rule_based"`)
 provider is configured it may propose the same fields and the label changes to `llm_assisted`;
 Razoriel never presents rule-based output as model output. A request with no recognisable
 category returns a clarifying question instead of guessing.
+
+## Merchant Agent
+
+```
+POST /api/merchant/quote  {"product_id": "...", "offered_unit_price": 400000, "round_number": 1}
+```
+
+A quote is arithmetic, not judgement. Two numbers bound it — the product's
+`min_acceptable_price` and the merchant's `max_discount_percent` — and the binding floor is
+whichever is higher. Offers at or above the merchant's `auto_accept_discount_percent` band are
+accepted outright; below it the merchant counters, conceding 50% / 80% / 100% of the list-to-floor
+gap on rounds 1, 2 and 3 and marking the quote final once it reaches the floor. Later rounds
+unlock nothing further.
+
+The floor is computed in `app/services/merchant.py`, used there, and never serialised: the `Quote`
+schema has no floor, no discount cap and no headroom field, so a buyer — or a model acting for
+one — cannot negotiate against a number it never receives. Accepting never charges more than the
+buyer offered, and never more than list price.
 
 ## Installation
 
