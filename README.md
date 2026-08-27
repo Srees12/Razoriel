@@ -49,7 +49,7 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-5 are complete.**
+Razoriel is built in phases. **Phases 1-6 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ Razoriel is built in phases. **Phases 1-5 are complete.**
 | 3 | Product discovery (structured search API) | Done |
 | 4 | Buyer Agent (intent extraction) | Done |
 | 5 | Merchant Agent (quoting within merchant limits) | Done |
-| 6 | Negotiation engine | Planned |
+| 6 | Negotiation engine (bounded rounds, persisted transcript) | Done |
 | 7-8 | Risk engine, policy engine | Planned |
 | 9-11 | Orchestrator, payment service, Razorpay test integration | Planned |
 | 12-13 | Failure recovery, audit trail | Planned |
@@ -163,6 +163,24 @@ The floor is computed in `app/services/merchant.py`, used there, and never seria
 schema has no floor, no discount cap and no headroom field, so a buyer — or a model acting for
 one — cannot negotiate against a number it never receives. Accepting never charges more than the
 buyer offered, and never more than list price.
+
+## Negotiation engine
+
+```
+POST /api/negotiation/run  {"product_id": "...", "budget_max": 500000, "transaction_id": null}
+```
+
+The loop is the safety property. It runs at most `max_negotiation_rounds` — a row in the
+`policies` table, read at request time — and a permissive value cannot make it unbounded, because
+the engine also clamps to `ABSOLUTE_MAX_ROUNDS`. The buyer opens at 88% of its ceiling and
+concedes 0% / 50% / 85% of the remaining gap, never offers above its budget, and never bids past
+a counter already on the table. The merchant's floor is enforced on its own side, so an agreement
+is by construction between the two limits; anything outside them ends as `BUDGET_EXCEEDED` rather
+than being rounded into acceptability.
+
+With a `transaction_id`, every round is written to `negotiations` as two rows — what was asked,
+what was answered — so the transcript survives a restart. Agreeing a price is not permission to
+pay it: that decision belongs to the risk and policy engines.
 
 ## Installation
 
