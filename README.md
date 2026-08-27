@@ -49,14 +49,15 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-3 are complete.**
+Razoriel is built in phases. **Phases 1-4 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Monorepo, FastAPI, Next.js, PostgreSQL, Docker, configuration | Done |
 | 2 | Database models, migrations, synthetic seed data | Done |
 | 3 | Product discovery (structured search API) | Done |
-| 4-5 | Buyer Agent, Merchant Agent | Planned |
+| 4 | Buyer Agent (intent extraction) | Done |
+| 5 | Merchant Agent | Planned |
 | 6 | Negotiation engine | Planned |
 | 7-8 | Risk engine, policy engine | Planned |
 | 9-11 | Orchestrator, payment service, Razorpay test integration | Planned |
@@ -125,6 +126,25 @@ delivery speed and merchant trust — the same query always returns the same row
 An agent may later *propose* the query fields, but no free-form text ever reaches the database.
 Out-of-stock products and offline merchants are excluded by default, and `min_acceptable_price`
 (the negotiation floor) is never included in a discovery response.
+
+## Buyer Agent
+
+```
+POST /api/buyer/parse    {"text": "I need running shoes, size 8, under ₹5,000."}
+POST /api/buyer/intent   → the same intent, plus discovery results
+```
+
+The agent converts a sentence into a `PurchaseIntent`: category, keywords, budget in paise,
+size, quantity, delivery deadline, a computed confidence and any `missing_fields`. That schema is
+the agent's entire output surface — it has no payee, no payment method and no approval flag, so
+an instruction embedded in the customer's text has nothing to act on. Requests are capped at 500
+characters and stripped of control characters, and a budget above ₹10,00,000 is refused rather
+than inferred.
+
+Parsing is deterministic today and the response says so (`parser: "rule_based"`). When an LLM
+provider is configured it may propose the same fields and the label changes to `llm_assisted`;
+Razoriel never presents rule-based output as model output. A request with no recognisable
+category returns a clarifying question instead of guessing.
 
 ## Installation
 
