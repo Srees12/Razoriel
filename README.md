@@ -49,7 +49,7 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-7 are complete.**
+Razoriel is built in phases. **Phases 1-8 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Razoriel is built in phases. **Phases 1-7 are complete.**
 | 5 | Merchant Agent (quoting within merchant limits) | Done |
 | 6 | Negotiation engine (bounded rounds, persisted transcript) | Done |
 | 7 | Risk engine (weighted deterministic scoring) | Done |
-| 8 | Policy engine | Planned |
+| 8 | Policy engine (authorization rules, approval band) | Done |
 | 9-11 | Orchestrator, payment service, Razorpay test integration | Planned |
 | 12-13 | Failure recovery, audit trail | Planned |
 | 14-16 | Frontend dashboards, demo mode, evaluation | Planned |
@@ -201,6 +201,27 @@ the system is a data change rather than a deploy. Absent history scores 0.5 rath
 not knowing a customer is not evidence they are safe. No model participates: an LLM may later
 narrate a score, but it cannot produce or alter one, and `HIGH` is a fact for the policy engine
 and orchestrator to act on, not an action this engine takes.
+
+## Policy engine
+
+```
+POST /api/policy/evaluate  {"customer_id": "...", "amount": 900000, "merchant_id": null}
+→ AUTONOMOUS_PAYMENT_ALLOWED | HUMAN_APPROVAL_REQUIRED | TRANSACTION_BLOCKED
+```
+
+This is the only component that says whether money may move. Seven rules are evaluated, each a
+comparison against a `policies` row or a database fact — supported currency, the high-value
+ceiling, a `HIGH` risk score, a `MEDIUM` risk score, the autonomous limit, merchant verification,
+merchant availability — and the verdict is the most restrictive rule that fired. All seven are
+returned with their individual verdicts, so an escalation can be explained without guesswork.
+
+Two properties make the verdict hard to talk around. The caller cannot supply a risk score: the
+engine runs the assessment itself, so nothing upstream can lower the bar by describing the
+transaction favourably. And `autonomous_limit` is clamped to `ABSOLUTE_AUTONOMOUS_CEILING` — a
+policy row can tighten autonomy, never widen it beyond what the code permits, so a bad or hostile
+configuration change cannot hand an agent unlimited spending authority.
+
+A verdict is a permission, not an action; the payment service in Phase 10 is what reads it.
 
 ## Installation
 
