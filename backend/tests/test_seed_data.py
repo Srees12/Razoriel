@@ -4,6 +4,8 @@ from sqlalchemy import select
 
 from app.core.money import rupees_to_paise
 from app.models import Merchant, Policy, Product, Transaction
+from app.models.enums import AgentName
+from app.models.transaction import AgentEvent
 
 REQUIRED_POLICY_KEYS = {
     "autonomous_limit",
@@ -44,8 +46,15 @@ def test_demo_running_shoe_has_the_scripted_price_band(db_session):
 
 
 def test_seeded_transactions_are_labelled_synthetic(db_session):
+    # Anything the seeder writes is flagged. The only unlabelled transactions are ones the
+    # orchestrator created live, which are identifiable by their own audit trail.
     unlabelled = db_session.scalars(
-        select(Transaction.id).where(Transaction.is_synthetic.is_(False)).limit(1)
+        select(Transaction)
+        .where(Transaction.is_synthetic.is_(False))
+        .where(
+            ~Transaction.events.any(AgentEvent.agent == AgentName.ORCHESTRATOR)
+        )
+        .limit(1)
     ).all()
     assert unlabelled == []
 

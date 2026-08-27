@@ -49,7 +49,7 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-8 are complete.**
+Razoriel is built in phases. **Phases 1-9 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -61,7 +61,8 @@ Razoriel is built in phases. **Phases 1-8 are complete.**
 | 6 | Negotiation engine (bounded rounds, persisted transcript) | Done |
 | 7 | Risk engine (weighted deterministic scoring) | Done |
 | 8 | Policy engine (authorization rules, approval band) | Done |
-| 9-11 | Orchestrator, payment service, Razorpay test integration | Planned |
+| 9 | Transaction orchestrator (persisted state machine, human approval) | Done |
+| 10-11 | Payment service, Razorpay test integration | Planned |
 | 12-13 | Failure recovery, audit trail | Planned |
 | 14-16 | Frontend dashboards, demo mode, evaluation | Planned |
 | 17-20 | Security, testing, polish, deployment docs | Planned |
@@ -222,6 +223,34 @@ policy row can tighten autonomy, never widen it beyond what the code permits, so
 configuration change cannot hand an agent unlimited spending authority.
 
 A verdict is a permission, not an action; the payment service in Phase 10 is what reads it.
+
+## Transaction orchestrator
+
+```
+POST /api/transactions                      {"customer_id": "...", "text": "I need running shoes size 8 under ₹5,000"}
+GET  /api/transactions                      recent transactions
+GET  /api/transactions/{id}                 state plus its audit trail
+POST /api/transactions/{id}/decision        {"approved": true, "approver": "ops"}
+```
+
+One request drives the whole chain and every step is written down before the next one starts:
+
+```
+CREATED → PARSING → DISCOVERING → NEGOTIATING → RISK_ASSESSMENT → POLICY_VALIDATION
+        → APPROVED | AWAITING_APPROVAL | BLOCKED
+```
+
+Status changes only go through `transition()`, which refuses any move not declared in `TRANSITIONS`
+and records an `agent_events` row as it goes. That is what stops a step being skipped: nothing can
+reach `APPROVED` without passing through policy validation, and the terminal states (`REJECTED`,
+`BLOCKED`, `CANCELLED`, `COMPLETED`) have no outgoing edges, so a blocked transaction cannot be
+revived by a later approval. A human decision is accepted only from `AWAITING_APPROVAL`; anything
+else is a `409`.
+
+The orchestrator does not pay. The final states of Phase 9 are authorization outcomes, and the
+payment-side transitions (`APPROVED → PAYMENT_PENDING → PAID → COMPLETED`) are declared but not yet
+exercised. Events store structured facts and short summaries — amounts, categories, decisions,
+reasons — never model reasoning.
 
 ## Installation
 

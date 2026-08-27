@@ -1,6 +1,15 @@
 from fastapi import APIRouter
 
-from app.api.routes import buyer, health, merchant, negotiation, policy, products, risk
+from app.api.routes import (
+    buyer,
+    health,
+    merchant,
+    negotiation,
+    policy,
+    products,
+    risk,
+    transactions,
+)
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -10,3 +19,4 @@ api_router.include_router(merchant.router)
 api_router.include_router(negotiation.router)
 api_router.include_router(risk.router)
 api_router.include_router(policy.router)
+api_router.include_router(transactions.router)

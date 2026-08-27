@@ -43,12 +43,14 @@ def test_run_endpoint_rejects_an_unknown_product(db_session):
 
 def test_rounds_are_persisted_against_a_transaction(db_session):
     product = demo_product(db_session)
-    transaction = db_session.execute(select(Transaction).limit(1)).scalar_one()
-    # A seeded transaction may already carry rounds; only count what this run adds.
-    before = db_session.execute(
-        select(Negotiation).where(Negotiation.transaction_id == transaction.id)
-    ).scalars().all()
-    offset = max((row.round_number for row in before), default=0)
+    # Round numbers restart at 1 per negotiation, and `(transaction_id, round_number,
+    # agent)` is unique, so this needs a transaction with no transcript of its own.
+    transaction = db_session.execute(
+        select(Transaction)
+        .where(~Transaction.negotiations.any())
+        .order_by(Transaction.created_at)
+        .limit(1)
+    ).scalar_one()
 
     result = negotiation_service.negotiate(
         db_session,
@@ -62,7 +64,6 @@ def test_rounds_are_persisted_against_a_transaction(db_session):
         db_session.execute(
             select(Negotiation)
             .where(Negotiation.transaction_id == transaction.id)
-            .where(Negotiation.round_number > offset)
         )
         .scalars()
         .all()
