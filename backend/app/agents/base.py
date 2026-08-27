@@ -29,6 +29,7 @@ KNOWN_TOOLS = frozenset(
         "policy_lookup",
         "risk_features",
         "payment_execute",
+        "payment_confirm",
     }
 )
 

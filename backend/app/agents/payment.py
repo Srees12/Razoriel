@@ -14,19 +14,26 @@ from sqlalchemy.orm import Session
 
 from app.agents.base import Agent
 from app.models.enums import AgentName
-from app.schemas.payment import PaymentRequest, PaymentResult
+from app.schemas.payment import PaymentConfirmation, PaymentRequest, PaymentResult
 from app.services import payment as payment_service
 
 
 class PaymentAgent(Agent):
     name = AgentName.PAYMENT_AGENT
-    allowed_tools = frozenset({"payment_execute"})
+    allowed_tools = frozenset({"payment_execute", "payment_confirm"})
 
     def pay(
         self, session: Session, transaction_id: uuid.UUID, request: PaymentRequest
     ) -> PaymentResult:
         self.check_tool("payment_execute")
         return payment_service.pay(session, transaction_id, request)
+
+    def confirm(
+        self, session: Session, transaction_id: uuid.UUID, confirmation: PaymentConfirmation
+    ) -> PaymentResult:
+        """Settle a Razorpay Checkout callback. The proof is verified in the service."""
+        self.check_tool("payment_confirm")
+        return payment_service.confirm(session, transaction_id, confirmation)
 
 
 payment_agent = PaymentAgent()
