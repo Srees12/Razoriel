@@ -5,7 +5,12 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.agents.payment import payment_agent
 from app.api.routes.products import DbSession
-from app.schemas.payment import PaymentAttemptView, PaymentRequest, PaymentResult
+from app.schemas.payment import (
+    PaymentAttemptView,
+    PaymentConfirmation,
+    PaymentRequest,
+    PaymentResult,
+)
 from app.schemas.transaction import (
     ApprovalDecision,
     TransactionRun,
@@ -75,6 +80,24 @@ def pay_transaction(
     except TransactionNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except (PaymentNotAllowed, InvalidTransition) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    session.commit()
+    return result
+
+
+@router.post("/{transaction_id}/pay/confirm", response_model=PaymentResult)
+def confirm_payment(
+    transaction_id: uuid.UUID, confirmation: PaymentConfirmation, session: DbSession
+) -> PaymentResult:
+    """Settle a Razorpay Checkout callback once its signature and amount check out."""
+    try:
+        result = payment_agent.confirm(session, transaction_id, confirmation)
+    except TransactionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (PaymentNotAllowed, InvalidTransition) as error:
+        # A rejected callback is an audit event worth keeping, so it is committed even
+        # though the request fails.
+        session.commit()
         raise HTTPException(status_code=409, detail=str(error)) from error
     session.commit()
     return result

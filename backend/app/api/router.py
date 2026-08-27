@@ -5,6 +5,7 @@ from app.api.routes import (
     health,
     merchant,
     negotiation,
+    payments,
     policy,
     products,
     risk,
@@ -20,3 +21,4 @@ api_router.include_router(negotiation.router)
 api_router.include_router(risk.router)
 api_router.include_router(policy.router)
 api_router.include_router(transactions.router)
+api_router.include_router(payments.router)

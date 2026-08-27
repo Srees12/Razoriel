@@ -49,7 +49,7 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-10 are complete.**
+Razoriel is built in phases. **Phases 1-11 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ Razoriel is built in phases. **Phases 1-10 are complete.**
 | 8 | Policy engine (authorization rules, approval band) | Done |
 | 9 | Transaction orchestrator (persisted state machine, human approval) | Done |
 | 10 | Payment service (idempotent execution, orders, retries) | Done |
-| 11 | Razorpay test integration | Planned |
+| 11 | Razorpay TEST integration (order, Checkout callback, capture) | Done |
 | 12-13 | Failure recovery, audit trail | Planned |
 | 14-16 | Frontend dashboards, demo mode, evaluation | Planned |
 | 17-20 | Security, testing, polish, deployment docs | Planned |
@@ -282,9 +282,37 @@ from the `policies` table, clamped by `ABSOLUTE_MAX_RETRIES` so a config row can
 retries. A success writes an `orders` row and finishes at `COMPLETED`; a failure lands on `FAILED`,
 which is payable again until the budget runs out.
 
-Payments run through `LOCAL_SIMULATION` until Phase 11 adds Razorpay test keys, and every simulated
+Payments run through `LOCAL_SIMULATION` while Razorpay test keys are absent, and every simulated
 identifier is prefixed `sim_` so nothing in the database or the UI can pass for a real Razorpay
 payment.
+
+## Razorpay TEST mode
+
+Setting `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` (test keys only, `rzp_test_…`) switches
+`payment_mode` to `RAZORPAY_TEST` and swaps the simulator for a gateway that talks to
+`api.razorpay.com/v1`. The shape of a payment changes with it, because a real card payment is not
+synchronous:
+
+```
+POST /api/transactions/{id}/pay      → creates a Razorpay order, transaction sits at PAYMENT_PENDING
+                                       response is awaiting_checkout with the public key id
+customer completes Razorpay Checkout
+POST /api/transactions/{id}/pay/confirm → verify signature → fetch payment → capture → PAID → COMPLETED
+```
+
+Creating an order is not payment, so the API never reports `paid` until a callback has survived
+four checks: the HMAC-SHA256 signature over `order_id|payment_id` compared with
+`hmac.compare_digest`, the order the payment belongs to, the amount against the persisted
+`negotiated_amount`, and the currency. The browser's claim about payment status is ignored — state
+is re-read from Razorpay, and an `authorized` payment is captured before anything is marked paid.
+A callback that fails a check is audited as `payment_callback_rejected` and returns `409` without
+consuming the attempt, so a forged callback cannot fail a payment the real customer is still
+making.
+
+`GET /api/payments/config` returns the mode and the **public** key id for Checkout. The key secret
+never leaves the backend: it is used for HTTP Basic auth and signature verification only, and is
+never logged, audited, sent to an LLM, or served to the browser. The `simulate_failure` demo
+control is honoured only by the simulator, so no demo switch can fabricate a Razorpay outcome.
 
 ## Installation
 

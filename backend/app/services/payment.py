@@ -31,19 +31,30 @@ from app.models.enums import (
     AgentName,
     EventStatus,
     OrderStatus,
+    PaymentProvider,
     PaymentStatus,
     PolicyDecision,
     TransactionStatus,
 )
 from app.models.transaction import Order, Payment, Transaction
 from app.schemas.payment import (
+    CheckoutInstruction,
     OrderView,
     PaymentAttemptView,
+    PaymentConfigView,
+    PaymentConfirmation,
     PaymentRequest,
     PaymentResult,
 )
 from app.services import policy_config
-from app.services.gateway import ChargeRequest, get_gateway
+from app.services.gateway import (
+    REJECTED_CALLBACK_CODES,
+    ChargeRequest,
+    ChargeResult,
+    CheckoutConfirmation,
+    PaymentGateway,
+    get_gateway,
+)
 from app.services.orchestrator import (
     TransactionNotFound,
     transition,
@@ -139,18 +150,103 @@ def _result(
     attempts_used: int,
     attempts_allowed: int,
     message: str,
+    checkout: CheckoutInstruction | None = None,
 ) -> PaymentResult:
     paid = payment.status == PaymentStatus.SUCCESS
+    awaiting = payment.status == PaymentStatus.CREATED
     return PaymentResult(
         transaction_id=transaction.id,
         paid=paid,
         payment=_attempt_view(payment),
         order=_order_view(order) if order is not None else None,
+        awaiting_checkout=awaiting,
+        checkout=checkout,
         attempts_used=attempts_used,
         attempts_allowed=attempts_allowed,
-        retryable=not paid and attempts_used < attempts_allowed,
+        # An attempt parked at Checkout is not a failure, so it is not something to retry:
+        # the customer either completes it or abandons it.
+        retryable=not paid and not awaiting and attempts_used < attempts_allowed,
         message=message,
     )
+
+
+def _checkout_instruction(payment: Payment) -> CheckoutInstruction:
+    return CheckoutInstruction(
+        provider_order_id=payment.provider_order_id or "",
+        key_id=get_settings().razorpay_key_id,
+        amount=payment.amount,
+        amount_display=format_inr(payment.amount),
+        currency=payment.currency,
+    )
+
+
+def _record_failure(
+    session: Session,
+    transaction: Transaction,
+    payment: Payment,
+    outcome: ChargeResult,
+    attempt_number: int,
+) -> None:
+    payment.status = PaymentStatus.FAILED
+    payment.failure_code = outcome.failure_code
+    payment.failure_reason = outcome.failure_reason
+    transition(
+        session,
+        transaction,
+        TransactionStatus.FAILED,
+        event="payment_failed",
+        summary=f"{outcome.failure_code}: {outcome.failure_reason}",
+        status=EventStatus.FAILED,
+        payload={"attempt": attempt_number, "failure_code": outcome.failure_code},
+    )
+
+
+def _settle(
+    session: Session,
+    transaction: Transaction,
+    payment: Payment,
+    gateway: PaymentGateway,
+    outcome: ChargeResult,
+    attempt_number: int,
+) -> Order:
+    """Mark the money as moved: PAID, an order, then COMPLETED."""
+    payment.status = PaymentStatus.SUCCESS
+    payment.provider_payment_id = outcome.provider_payment_id
+    amount = payment.amount
+    transition(
+        session,
+        transaction,
+        TransactionStatus.PAID,
+        event="payment_succeeded",
+        summary=f"{format_inr(amount)} paid via {gateway.provider}.",
+        payload={"attempt": attempt_number, "provider_payment_id": outcome.provider_payment_id},
+    )
+    order = Order(
+        transaction_id=transaction.id,
+        payment_id=payment.id,
+        order_number=f"RZL-{str(transaction.id)[:8].upper()}",
+        amount=amount,
+        status=OrderStatus.CONFIRMED,
+        expected_delivery_days=DELIVERY_DAYS,
+    )
+    session.add(order)
+    session.flush()
+    record_event(
+        session,
+        transaction_id=transaction.id,
+        agent=AgentName.PAYMENT_AGENT,
+        event="order_created",
+        summary=f"Order {order.order_number} confirmed.",
+        payload={"order_number": order.order_number},
+    )
+    transition(
+        session,
+        transaction,
+        TransactionStatus.COMPLETED,
+        event="transaction_completed",
+        summary=f"Transaction completed for {format_inr(amount)}.",
+    )
+    return order
 
 
 def pay(session: Session, transaction_id: uuid.UUID, request: PaymentRequest) -> PaymentResult:
@@ -226,19 +322,30 @@ def pay(session: Session, transaction_id: uuid.UUID, request: PaymentRequest) ->
     payment.provider_order_id = outcome.provider_order_id
     payment.provider_payment_id = outcome.provider_payment_id
 
-    if not outcome.succeeded:
-        payment.status = PaymentStatus.FAILED
-        payment.failure_code = outcome.failure_code
-        payment.failure_reason = outcome.failure_reason
-        transition(
+    if outcome.awaiting_checkout:
+        # Razorpay has an order but no money yet. The transaction stays PAYMENT_PENDING
+        # until a signed callback proves the customer actually paid.
+        payment.status = PaymentStatus.CREATED
+        record_event(
             session,
-            transaction,
-            TransactionStatus.FAILED,
-            event="payment_failed",
-            summary=f"{outcome.failure_code}: {outcome.failure_reason}",
-            status=EventStatus.FAILED,
-            payload={"attempt": attempt_number, "failure_code": outcome.failure_code},
+            transaction_id=transaction.id,
+            agent=AgentName.PAYMENT_AGENT,
+            event="payment_awaiting_checkout",
+            summary=f"Razorpay order created for {format_inr(amount)}.",
+            payload={"attempt": attempt_number, "provider_order_id": outcome.provider_order_id},
         )
+        return _result(
+            transaction,
+            payment,
+            order=None,
+            attempts_used=attempt_number,
+            attempts_allowed=attempts_allowed,
+            checkout=_checkout_instruction(payment),
+            message="Razorpay order created; awaiting checkout completion.",
+        )
+
+    if not outcome.succeeded:
+        _record_failure(session, transaction, payment, outcome, attempt_number)
         return _result(
             transaction,
             payment,
@@ -248,41 +355,7 @@ def pay(session: Session, transaction_id: uuid.UUID, request: PaymentRequest) ->
             message=outcome.failure_reason or "The payment was declined.",
         )
 
-    payment.status = PaymentStatus.SUCCESS
-    transition(
-        session,
-        transaction,
-        TransactionStatus.PAID,
-        event="payment_succeeded",
-        summary=f"{format_inr(amount)} paid via {gateway.provider}.",
-        payload={"attempt": attempt_number, "provider_payment_id": outcome.provider_payment_id},
-    )
-
-    order = Order(
-        transaction_id=transaction.id,
-        payment_id=payment.id,
-        order_number=f"RZL-{str(transaction.id)[:8].upper()}",
-        amount=amount,
-        status=OrderStatus.CONFIRMED,
-        expected_delivery_days=DELIVERY_DAYS,
-    )
-    session.add(order)
-    session.flush()
-    record_event(
-        session,
-        transaction_id=transaction.id,
-        agent=AgentName.PAYMENT_AGENT,
-        event="order_created",
-        summary=f"Order {order.order_number} confirmed.",
-        payload={"order_number": order.order_number},
-    )
-    transition(
-        session,
-        transaction,
-        TransactionStatus.COMPLETED,
-        event="transaction_completed",
-        summary=f"Transaction completed for {format_inr(amount)}.",
-    )
+    order = _settle(session, transaction, payment, gateway, outcome, attempt_number)
     return _result(
         transaction,
         payment,
@@ -290,6 +363,96 @@ def pay(session: Session, transaction_id: uuid.UUID, request: PaymentRequest) ->
         attempts_used=attempt_number,
         attempts_allowed=attempts_allowed,
         message=f"Paid {format_inr(amount)} via {gateway.provider}.",
+    )
+
+
+def confirm(
+    session: Session, transaction_id: uuid.UUID, confirmation: PaymentConfirmation
+) -> PaymentResult:
+    """Settle an attempt parked at Razorpay Checkout, if the callback can be proved.
+
+    The callback arrives from a browser, so it is a claim rather than a fact: the signature
+    is re-derived from the key secret, and the payment is read back from Razorpay and
+    matched against the order and the amount already recorded. A callback that fails those
+    checks is refused outright rather than recorded as a failure — anyone can post one, and
+    a forgery must not be able to kill a genuine pending payment.
+    """
+    transaction = session.get(Transaction, transaction_id)
+    if transaction is None:
+        raise TransactionNotFound("Transaction not found.")
+    if transaction.status != TransactionStatus.PAYMENT_PENDING:
+        raise PaymentNotAllowed(f"{transaction.status} has no payment awaiting checkout.")
+    _authorized_amount(transaction)
+
+    payment = (
+        session.execute(
+            select(Payment)
+            .where(Payment.transaction_id == transaction.id)
+            .where(Payment.status == PaymentStatus.CREATED)
+            .where(Payment.provider_order_id == confirmation.razorpay_order_id)
+            .order_by(Payment.attempt_number.desc())
+        )
+        .scalars()
+        .first()
+    )
+    if payment is None:
+        raise PaymentNotAllowed("No payment attempt is awaiting checkout for that order.")
+
+    attempts_allowed = _max_attempts(session)
+    attempts_used = _attempts_used(session, transaction.id)
+    gateway = get_gateway()
+    outcome = gateway.confirm(
+        CheckoutConfirmation(
+            order_id=confirmation.razorpay_order_id,
+            payment_id=confirmation.razorpay_payment_id,
+            signature=confirmation.razorpay_signature,
+            expected_amount=payment.amount,
+            currency=payment.currency,
+        )
+    )
+
+    if outcome.failure_code in REJECTED_CALLBACK_CODES:
+        record_event(
+            session,
+            transaction_id=transaction.id,
+            agent=AgentName.PAYMENT_AGENT,
+            event="payment_callback_rejected",
+            summary=f"{outcome.failure_code}: {outcome.failure_reason}",
+            status=EventStatus.FAILED,
+            payload={"failure_code": outcome.failure_code},
+        )
+        raise PaymentNotAllowed(outcome.failure_reason or "The checkout callback was rejected.")
+
+    if not outcome.succeeded:
+        _record_failure(session, transaction, payment, outcome, payment.attempt_number)
+        return _result(
+            transaction,
+            payment,
+            order=None,
+            attempts_used=attempts_used,
+            attempts_allowed=attempts_allowed,
+            message=outcome.failure_reason or "The payment was declined.",
+        )
+
+    order = _settle(session, transaction, payment, gateway, outcome, payment.attempt_number)
+    return _result(
+        transaction,
+        payment,
+        order=order,
+        attempts_used=attempts_used,
+        attempts_allowed=attempts_allowed,
+        message=f"Paid {format_inr(payment.amount)} via {gateway.provider}.",
+    )
+
+
+def config() -> PaymentConfigView:
+    settings = get_settings()
+    return PaymentConfigView(
+        mode=PaymentProvider(settings.payment_mode),
+        # The key id is the public half of the pair — Checkout needs it in the browser.
+        # The secret never leaves `razorpay_client`.
+        key_id=settings.razorpay_key_id,
+        demo_mode=settings.demo_mode,
     )
 
 
