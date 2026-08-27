@@ -49,13 +49,13 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-2 are complete.**
+Razoriel is built in phases. **Phases 1-3 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Monorepo, FastAPI, Next.js, PostgreSQL, Docker, configuration | Done |
 | 2 | Database models, migrations, synthetic seed data | Done |
-| 3 | Product discovery | Planned |
+| 3 | Product discovery (structured search API) | Done |
 | 4-5 | Buyer Agent, Merchant Agent | Planned |
 | 6 | Negotiation engine | Planned |
 | 7-8 | Risk engine, policy engine | Planned |
@@ -110,6 +110,21 @@ The generator is deterministic (fixed RNG seed) and every transaction it writes 
 recoveries, blocked high-risk transactions, negotiations, refunds and repeat customers, plus the
 fixed products the scripted demo depends on (`Velocity Runner X` at ₹4,800 with a ₹4,500 floor).
 **This is synthetic data — it is not Razorpay production data.**
+
+## Product discovery API
+
+```
+GET /api/products?category=running%20shoes&size=8&max_price=500000&limit=5
+GET /api/products/categories
+GET /api/products/{id}
+```
+
+`max_price` / `min_price` are paise. Search is deterministic: filtering is SQL over validated
+fields (`ProductQuery`), and ranking is a fixed weighted score over budget fit, product rating,
+delivery speed and merchant trust — the same query always returns the same rows in the same order.
+An agent may later *propose* the query fields, but no free-form text ever reaches the database.
+Out-of-stock products and offline merchants are excluded by default, and `min_acceptable_price`
+(the negotiation floor) is never included in a discovery response.
 
 ## Installation
 
