@@ -1,0 +1,144 @@
+# Razoriel
+
+**AI Agents That Don't Just Recommend. They Transact.**
+
+Razoriel is an experimental AI-native commerce platform where autonomous agents understand a
+customer's intent, discover products, negotiate with merchant agents inside hard boundaries,
+assess transaction risk, enforce deterministic financial policy, execute a payment against
+Razorpay's **test/sandbox** infrastructure, recover from failures and leave a complete audit trail.
+
+> Razoriel is an independent project built for the Razorpay Buildathon 2026. It is **not** an
+> official Razorpay product and is not affiliated with Razorpay. It never uses live credentials.
+
+## Problem
+
+An LLM can tell you what to buy. It cannot be trusted to move money. Giving an agent direct access
+to a payment API means a hallucinated price, a prompt injection or a retry loop turns into a real
+debit. Agentic commerce therefore needs a boundary between *intelligence* and *authority*.
+
+## Vision
+
+Razoriel separates the two:
+
+```
+AI PROPOSES -> POLICY VALIDATES -> RISK CHECKS -> AUTHORIZATION -> EXECUTION -> AUDIT
+```
+
+The LLM handles intent understanding, negotiation language, explanation and recovery
+recommendations. Deterministic code owns math, thresholds, state transitions, policy decisions and
+anything that can cause money to move.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    U[User] --> FE[Next.js frontend]
+    FE --> API[FastAPI]
+    API --> ORCH[Transaction orchestrator]
+    ORCH --> BA[Buyer Agent]
+    ORCH --> MA[Merchant Agent]
+    BA <--> NEG[Negotiation engine]
+    MA <--> NEG
+    NEG --> RISK[Risk engine]
+    RISK --> POL[Policy engine]
+    POL --> PAY[Payment service]
+    PAY --> RZP[(Razorpay test / sandbox)]
+    ORCH --> AUDIT[(Agent event log)]
+    ORCH --> DB[(PostgreSQL)]
+```
+
+## Project status
+
+Razoriel is built in phases. **Phase 1 (project foundation) is complete.**
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 1 | Monorepo, FastAPI, Next.js, PostgreSQL, Docker, configuration | Done |
+| 2 | Database models, migrations, seed data | Planned |
+| 3 | Product discovery | Planned |
+| 4-5 | Buyer Agent, Merchant Agent | Planned |
+| 6 | Negotiation engine | Planned |
+| 7-8 | Risk engine, policy engine | Planned |
+| 9-11 | Orchestrator, payment service, Razorpay test integration | Planned |
+| 12-13 | Failure recovery, audit trail | Planned |
+| 14-16 | Frontend dashboards, demo mode, evaluation | Planned |
+| 17-20 | Security, testing, polish, deployment docs | Planned |
+
+## Repository layout
+
+```
+backend/     FastAPI service (app/api, app/core, app/db, app/models, app/schemas, app/services)
+frontend/    Next.js App Router frontend (TypeScript, Tailwind CSS)
+docker-compose.yml
+.env.example
+```
+
+## Installation
+
+Requirements: Docker with Compose v2. For local (non-Docker) development, Python 3.11+ and
+Node.js 20+.
+
+```bash
+git clone <this-repo>
+cd razoriel
+cp .env.example .env
+```
+
+## Environment setup
+
+All secrets live in `.env`, which is git-ignored. `.env.example` documents every variable:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL` | Agent reasoning provider (`none` disables LLM calls) |
+| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | Razorpay **test** credentials, backend-only |
+| `DEMO_MODE` | Enables the deterministic demo scenarios |
+| `NEXT_PUBLIC_API_BASE_URL` | Browser-visible backend URL (no secrets) |
+
+`RAZORPAY_KEY_SECRET` and `LLM_API_KEY` are never exposed to the frontend and are never sent to an
+LLM. When Razorpay credentials are absent the API reports `payment_mode = LOCAL_SIMULATION` and the
+UI labels it as such; it never presents a simulation as a real Razorpay payment.
+
+## Running locally
+
+```bash
+docker compose up --build
+```
+
+- Frontend: http://localhost:3000
+- API docs: http://localhost:8000/docs
+- Health:   http://localhost:8000/api/health
+
+Without Docker:
+
+```bash
+# backend
+cd backend
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+uvicorn app.main:app --reload
+
+# frontend
+cd frontend
+npm install
+npm run dev
+```
+
+## Testing
+
+```bash
+cd backend && pytest && ruff check . && mypy app
+cd frontend && npm run lint && npm run typecheck
+```
+
+## Limitations
+
+- Test/sandbox payments only; live Razorpay credentials are out of scope by design.
+- Agent behaviour, negotiation, risk and policy engines arrive in later phases.
+- All catalogue and transaction data is clearly labelled **synthetic data**.
+
+## Future improvements
+
+Bounded multi-round negotiation, ML-assisted risk scoring, evaluation harness with measured
+accuracy/latency metrics, and a live agent-activity view backed by server-sent events.
