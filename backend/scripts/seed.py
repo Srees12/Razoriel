@@ -179,7 +179,9 @@ def seed_merchants(session: Session, rng: random.Random, count: int) -> list[Mer
             Merchant(
                 name=name,
                 slug=name.lower().replace(" ", "-"),
-                is_verified=index % 7 != 0,
+                # A few unverified merchants exist so risk scoring has something to bite on;
+                # the merchants the scripted demo uses (the first few) stay verified.
+                is_verified=index < 3 or index % 7 != 0,
                 is_online=True,
                 rating=round(rng.uniform(3.4, 4.9), 1),
                 merchant_since=date(rng.randint(2015, 2024), rng.randint(1, 12), 1),
