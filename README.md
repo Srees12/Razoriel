@@ -49,12 +49,12 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phase 1 (project foundation) is complete.**
+Razoriel is built in phases. **Phases 1-2 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Monorepo, FastAPI, Next.js, PostgreSQL, Docker, configuration | Done |
-| 2 | Database models, migrations, seed data | Planned |
+| 2 | Database models, migrations, synthetic seed data | Done |
 | 3 | Product discovery | Planned |
 | 4-5 | Buyer Agent, Merchant Agent | Planned |
 | 6 | Negotiation engine | Planned |
@@ -68,10 +68,48 @@ Razoriel is built in phases. **Phase 1 (project foundation) is complete.**
 
 ```
 backend/     FastAPI service (app/api, app/core, app/db, app/models, app/schemas, app/services)
+  migrations/  Alembic revisions
+  scripts/     seed.py — synthetic dataset generator
 frontend/    Next.js App Router frontend (TypeScript, Tailwind CSS)
 docker-compose.yml
 .env.example
 ```
+
+## Database
+
+PostgreSQL, accessed through SQLAlchemy 2.0 with Alembic migrations. Tables: `users`,
+`customers`, `merchants`, `products`, `transactions`, `negotiations`, `risk_assessments`,
+`payments`, `orders`, `agent_events`, `policies`.
+
+Two design decisions matter for the rest of the system:
+
+- **All money is stored as integer paise** (`app/core/money.py`). No float ever touches an amount,
+  and Razorpay's API expects paise anyway.
+- **Negotiation and policy limits live in data, not in code.** A merchant's
+  `min_acceptable_price` / `max_discount_percent` and the `policies` table are what the engines
+  read, so the LLM is never the thing enforcing a boundary.
+
+Migrations run automatically when the backend container starts. Manually:
+
+```bash
+cd backend
+alembic upgrade head
+alembic revision --autogenerate -m "describe change"
+```
+
+### Synthetic data
+
+```bash
+cd backend
+python -m scripts.seed --scale small     # 8 merchants / 60 products / 50 customers / 300 txns
+python -m scripts.seed --reset           # full: 20 / 500 / 1,000 / 10,000
+```
+
+The generator is deterministic (fixed RNG seed) and every transaction it writes is flagged
+`is_synthetic = true`. It includes normal purchases, high-value purchases, failed payments and
+recoveries, blocked high-risk transactions, negotiations, refunds and repeat customers, plus the
+fixed products the scripted demo depends on (`Velocity Runner X` at ₹4,800 with a ₹4,500 floor).
+**This is synthetic data — it is not Razorpay production data.**
 
 ## Installation
 
