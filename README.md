@@ -49,7 +49,7 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-6 are complete.**
+Razoriel is built in phases. **Phases 1-7 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -59,7 +59,8 @@ Razoriel is built in phases. **Phases 1-6 are complete.**
 | 4 | Buyer Agent (intent extraction) | Done |
 | 5 | Merchant Agent (quoting within merchant limits) | Done |
 | 6 | Negotiation engine (bounded rounds, persisted transcript) | Done |
-| 7-8 | Risk engine, policy engine | Planned |
+| 7 | Risk engine (weighted deterministic scoring) | Done |
+| 8 | Policy engine | Planned |
 | 9-11 | Orchestrator, payment service, Razorpay test integration | Planned |
 | 12-13 | Failure recovery, audit trail | Planned |
 | 14-16 | Frontend dashboards, demo mode, evaluation | Planned |
@@ -181,6 +182,25 @@ than being rounded into acceptability.
 With a `transaction_id`, every round is written to `negotiations` as two rows — what was asked,
 what was answered — so the transcript survives a restart. Agreeing a price is not permission to
 pay it: that decision belongs to the risk and policy engines.
+
+## Risk engine
+
+```
+POST /api/risk/assess  {"customer_id": "...", "amount": 600000, "merchant_id": null}
+```
+
+Six signals, each read from the database and normalised to 0-1, each multiplied by a fixed
+weight that sums to one: how far the amount sits outside the customer's average spend (0.30),
+the amount against the `high_value_limit` policy (0.15), account age (0.15), past payment
+failures (0.15), merchant verification and rating (0.15), and transactions in the last 24 hours
+(0.10). The score is the sum, and the response carries every feature's value, weight and
+contribution, so a decision can be re-derived by hand.
+
+The `LOW` / `MEDIUM` / `HIGH` cut-offs come from the `risk_thresholds` policy row, so tightening
+the system is a data change rather than a deploy. Absent history scores 0.5 rather than 0 —
+not knowing a customer is not evidence they are safe. No model participates: an LLM may later
+narrate a score, but it cannot produce or alter one, and `HIGH` is a fact for the policy engine
+and orchestrator to act on, not an action this engine takes.
 
 ## Installation
 

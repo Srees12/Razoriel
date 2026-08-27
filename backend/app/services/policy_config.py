@@ -26,6 +26,14 @@ def get_count(session: Session, key: str, default: int) -> int:
     return int(count) if isinstance(count, int) else default
 
 
+def get_float(session: Session, key: str, field: str, default: float) -> float:
+    value = _value(session, key)
+    if value is None:
+        return default
+    number = value.get(field)
+    return float(number) if isinstance(number, int | float) else default
+
+
 def get_amount(session: Session, key: str, default: int) -> int:
     """Amounts are paise."""
     value = _value(session, key)
