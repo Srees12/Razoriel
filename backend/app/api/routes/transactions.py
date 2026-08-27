@@ -3,7 +3,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.agents.payment import payment_agent
 from app.api.routes.products import DbSession
+from app.schemas.payment import PaymentAttemptView, PaymentRequest, PaymentResult
 from app.schemas.transaction import (
     ApprovalDecision,
     TransactionRun,
@@ -11,11 +13,13 @@ from app.schemas.transaction import (
     TransactionView,
 )
 from app.services import orchestrator
+from app.services import payment as payment_service
 from app.services.orchestrator import (
     CustomerNotFound,
     InvalidTransition,
     TransactionNotFound,
 )
+from app.services.payment import PaymentNotAllowed
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 
@@ -59,3 +63,25 @@ def decide_transaction(
         raise HTTPException(status_code=409, detail=str(error)) from error
     session.commit()
     return view
+
+
+@router.post("/{transaction_id}/pay", response_model=PaymentResult)
+def pay_transaction(
+    transaction_id: uuid.UUID, request: PaymentRequest, session: DbSession
+) -> PaymentResult:
+    """Execute the payment policy already authorized. The amount is not a parameter."""
+    try:
+        result = payment_agent.pay(session, transaction_id, request)
+    except TransactionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (PaymentNotAllowed, InvalidTransition) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    session.commit()
+    return result
+
+
+@router.get("/{transaction_id}/payments", response_model=list[PaymentAttemptView])
+def list_payment_attempts(
+    transaction_id: uuid.UUID, session: DbSession
+) -> list[PaymentAttemptView]:
+    return payment_service.attempts(session, transaction_id)

@@ -49,7 +49,7 @@ flowchart TD
 
 ## Project status
 
-Razoriel is built in phases. **Phases 1-9 are complete.**
+Razoriel is built in phases. **Phases 1-10 are complete.**
 
 | Phase | Scope | Status |
 | --- | --- | --- |
@@ -62,7 +62,8 @@ Razoriel is built in phases. **Phases 1-9 are complete.**
 | 7 | Risk engine (weighted deterministic scoring) | Done |
 | 8 | Policy engine (authorization rules, approval band) | Done |
 | 9 | Transaction orchestrator (persisted state machine, human approval) | Done |
-| 10-11 | Payment service, Razorpay test integration | Planned |
+| 10 | Payment service (idempotent execution, orders, retries) | Done |
+| 11 | Razorpay test integration | Planned |
 | 12-13 | Failure recovery, audit trail | Planned |
 | 14-16 | Frontend dashboards, demo mode, evaluation | Planned |
 | 17-20 | Security, testing, polish, deployment docs | Planned |
@@ -247,10 +248,43 @@ reach `APPROVED` without passing through policy validation, and the terminal sta
 revived by a later approval. A human decision is accepted only from `AWAITING_APPROVAL`; anything
 else is a `409`.
 
-The orchestrator does not pay. The final states of Phase 9 are authorization outcomes, and the
-payment-side transitions (`APPROVED → PAYMENT_PENDING → PAID → COMPLETED`) are declared but not yet
-exercised. Events store structured facts and short summaries — amounts, categories, decisions,
+The orchestrator does not pay; Phase 10's payment service is what walks the payment-side
+transitions. Events store structured facts and short summaries — amounts, categories, decisions,
 reasons — never model reasoning.
+
+## Payment service
+
+```
+POST /api/transactions/{id}/pay       {}  → 200 paid, or 409 if the state does not authorize it
+GET  /api/transactions/{id}/payments  every attempt, in order
+```
+
+This is the only code that moves money, and the interesting part is what the request cannot say.
+`PaymentRequest` has two fields — an optional idempotency key and a demo-only failure switch. There
+is no amount, no payee, no currency, no approval flag:
+
+```python
+amount = transaction.negotiated_amount   # what the negotiation actually agreed
+if transaction.policy_decision is None or blocked or transaction.approval_required:
+    raise PaymentNotAllowed(...)
+if transaction.status not in {APPROVED, FAILED}:
+    raise PaymentNotAllowed(...)
+```
+
+Authorization is a precondition rather than an argument, so the worst a caller (or a compromised
+agent) can do is ask for a payment policy already permitted, at the amount already agreed.
+
+Each attempt is written to `payments` before the gateway is called, keyed by a unique
+`idempotency_key`. A replayed key returns the original attempt rather than charging again — and the
+replay check runs *before* the state guard, because a successful first call leaves the transaction
+in exactly the state that would reject the retry. The attempt budget is `1 + max_payment_retries`
+from the `policies` table, clamped by `ABSOLUTE_MAX_RETRIES` so a config row cannot grant unlimited
+retries. A success writes an `orders` row and finishes at `COMPLETED`; a failure lands on `FAILED`,
+which is payable again until the budget runs out.
+
+Payments run through `LOCAL_SIMULATION` until Phase 11 adds Razorpay test keys, and every simulated
+identifier is prefixed `sim_` so nothing in the database or the UI can pass for a real Razorpay
+payment.
 
 ## Installation
 
